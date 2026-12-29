@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Old Games Transcript · Dataset Viewer</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: system-ui, sans-serif;
+      background: #000;
+      color: #f3f1ea;
+      --muted: #a6a69f;
+      --line: #30312d;
+      --accent: #d7ed99;
+    }
+
+    * { box-sizing: border-box; }
+
+    body { margin: 0; }
+
+    a { color: var(--accent); }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 4px;
+    }
+
+    main {
+      width: min(960px, calc(100% - 40px));
+      margin: 0 auto;
+      padding: 48px 0 72px;
+    }
+
+    header {
+      padding-bottom: 36px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    h1 {
+      margin: 0 0 12px;
+      font-family: Georgia, serif;
+      font-size: clamp(2.5rem, 7vw, 4.75rem);
+      font-weight: 400;
+      letter-spacing: -.055em;
+      line-height: 1;
+    }
+
+    header p { max-width: 56ch; }
+
+    p {
+      margin: 0;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: end;
+      gap: 20px;
+      padding: 26px 0 12px;
+    }
+
+    label {
+      display: block;
+      margin-bottom: 8px;
+      color: var(--muted);
+      font-size: .875rem;
+    }
+
+    select, button {
+      min-height: 44px;
+      padding: 8px 16px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      font: inherit;
+    }
+
+    select {
+      min-width: 200px;
+      color: inherit;
+      background: #161714;
+    }
+
+    button {
+      background: var(--accent);
+      color: #15180e;
+      font-weight: 650;
+      cursor: pointer;
+    }
+
+    button:not(:disabled):hover { background: #e7f5be; }
+
+    button:disabled { opacity: .55; cursor: default; }
+
+    .status {
+      margin-bottom: 10px;
+      font-size: .875rem;
+    }
+
+    .status:empty { display: none; }
+
+    article {
+      padding: clamp(18px, 4vw, 36px);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: #11120f;
+    }
+
+    h2 {
+      margin: 0 0 20px;
+      font-size: 1.2rem;
+    }
+
+    dl {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+      gap: 14px 20px;
+      margin: 0;
+    }
+
+    dt, h3 {
+      margin: 0 0 6px;
+      color: var(--muted);
+      font-size: .875rem;
+      font-weight: 600;
+    }
+
+    dd { margin: 0; }
+
+    .transcript {
+      margin-top: 22px;
+      padding-top: 18px;
+      border-top: 1px solid var(--line);
+    }
+
+    .transcript p {
+      max-width: 76ch;
+      color: inherit;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Old Games Transcript</h1>
+      <p>Browse mission briefings, victory messages, and cinematic dialogue from three classic PC games. <a href="https://huggingface.co/datasets/sahar-millis-runi/old-games-transcript">View dataset on Hugging Face</a>.</p>
+    </header>
+
+    <div class="toolbar">
+      <div>
+        <label for="game">Game</label>
+        <select id="game" disabled>
+          <option value="">Loading games…</option>
+        </select>
+      </div>
+      <button id="download" type="button" disabled>Download dataset (JSON)</button>
+    </div>
+    <p class="status" id="download-status" role="status"></p>
+    <p class="status" id="sample-status" role="status">Loading sample…</p>
+    <button id="retry" type="button" hidden>Retry</button>
+
+    <article id="sample" aria-labelledby="sample-title" hidden>
+      <h2 id="sample-title">Sample record</h2>
+      <dl id="metadata"></dl>
+      <div id="transcripts"></div>
+    </article>
+    <noscript><p>Enable JavaScript to load the sample and download the dataset.</p></noscript>
+  </main>
+
+  <script>
+    const DATASET = "sahar-millis-runi/old-games-transcript";
+    const API = "https://datasets-server.huggingface.co";
+    const PAGE_SIZE = 100;
+    const gameNames = {
+      Caesar3: "Caesar III",
+      Diablo2_LOD: "Diablo II: Lord of Destruction",
+      Warcraft2_TOD_BTDP: "Warcraft II"
+    };
+    const transcriptFields = new Map([
+      ["brief_transcript", "Mission briefing"],
+      ["win_transcript", "Victory message"],
+      ["transcript", "Transcript"],
+      ["Briefing", "Mission briefing"]
+    ]);
+
+    const game = document.querySelector("#game");
+    const download = document.querySelector("#download");
+    const downloadStatus = document.querySelector("#download-status");
+    const sampleStatus = document.querySelector("#sample-status");
+    const retry = document.querySelector("#retry");
+    const sample = document.querySelector("#sample");
+    const metadata = document.querySelector("#metadata");
+    const transcripts = document.querySelector("#transcripts");
+
+    let splits = [];
+    let sampleRequest = 0;
+
+    async function requestDataset(endpoint, params = {}) {
+      const url = new URL(endpoint, API);
+      url.search = new URLSearchParams({ dataset: DATASET, ...params });
+      const response = await fetch(url, {
+        credentials: "omit",
+        signal: AbortSignal.timeout(20000)
+      });
+      if (response.status === 429) {
+        throw new Error("Hugging Face is rate-limiting requests. Try again in a moment.");
+      }
+      if (!response.ok) {
+        throw new Error(`Hugging Face returned HTTP ${response.status}.`);
+      }
+      return response.json();
+    }
+
+    function fetchRows({ config, split }, offset, length) {
+      return requestDataset("/rows", { config, split, offset, length });
+    }
+
+    function element(tag, text) {
+      const node = document.createElement(tag);
+      node.textContent = text;
+      return node;
+    }
+
+    function renderSample(row) {
+      metadata.replaceChildren();
+      transcripts.replaceChildren();
+      for (const [key, value] of Object.entries(row)) {
+        if (value === null || value === "") continue;
+
+        const transcriptLabel = transcriptFields.get(key);
+        if (transcriptLabel) {
+          const section = document.createElement("section");
+          section.className = "transcript";
+          section.append(element("h3", transcriptLabel), element("p", value));
+          transcripts.append(section);
+        } else {
+          const field = document.createElement("div");
+          const label = key.replaceAll("_", " ");
+          field.append(element("dt", label[0].toUpperCase() + label.slice(1)), element("dd", value));
+          metadata.append(field);
+        }
+      }
+    }
+
+    async function loadSample() {
+      const selected = splits[Number(game.value)];
+      const request = ++sampleRequest;
+      sample.hidden = true;
+      retry.hidden = true;
+      sampleStatus.textContent = "Loading sample…";
+      try {
+        const page = await fetchRows(selected, 0, 1);
+        if (request !== sampleRequest) return;
+        if (!page.rows.length) {
+          sampleStatus.textContent = "This split has no records to preview.";
+          return;
+        }
+        renderSample(page.rows[0].row);
+        sampleStatus.textContent = `Record 1 of ${page.num_rows_total} · ${selected.config} / ${selected.split}`;
+        sample.hidden = false;
+      } catch (error) {
+        if (request !== sampleRequest) return;
+        sampleStatus.textContent = `Could not load the sample. ${error.message}`;
+        retry.hidden = false;
+      }
+    }
+
+    async function loadSplits() {
+      retry.hidden = true;
+      sampleStatus.textContent = "Loading games…";
+      try {
+        const result = await requestDataset("/splits");
+        if (!result.splits.length) throw new Error("The dataset lists no available splits.");
+
+        splits = result.splits;
+        const options = splits.map(({ config, split }, index) => {
+          const name = gameNames[config] ?? config;
+          const option = element("option", split === "train" ? name : `${name} (${split})`);
+          option.value = index;
+          return option;
+        });
+        game.replaceChildren(...options);
+        game.disabled = false;
+        download.disabled = Boolean(result.pending?.length || result.failed?.length);
+        if (download.disabled) {
+          downloadStatus.textContent = "The full download is unavailable while Hugging Face prepares the remaining splits.";
+        }
+        await loadSample();
+      } catch (error) {
+        sampleStatus.textContent = `Could not load the dataset. ${error.message}`;
+        retry.hidden = false;
+      }
+    }
+
+    async function downloadSplit(entry) {
+      const rows = [];
+      let page;
+      do {
+        page = await fetchRows(entry, rows.length, PAGE_SIZE);
+        if (page.partial || page.rows.some(({ truncated_cells }) => truncated_cells?.length)) {
+          throw new Error(`Hugging Face returned incomplete data for ${entry.config} / ${entry.split}.`);
+        }
+        if (!page.rows.length && rows.length < page.num_rows_total) {
+          throw new Error(`Hugging Face stopped returning rows for ${entry.config} / ${entry.split}.`);
+        }
+        rows.push(...page.rows.map(({ row }) => row));
+      } while (rows.length < page.num_rows_total);
+      return { config: entry.config, split: entry.split, rows };
+    }
+
+    async function downloadDataset() {
+      download.disabled = true;
+      downloadStatus.textContent = "Preparing dataset download…";
+      try {
+        const splitData = await Promise.all(splits.map(downloadSplit));
+        const blob = new Blob([JSON.stringify({ dataset: DATASET, splits: splitData }, null, 2)], {
+          type: "application/json"
+        });
+        const objectUrl = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = objectUrl;
+        link.download = "old-games-transcript.json";
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+        const count = splitData.reduce((total, { rows }) => total + rows.length, 0);
+        downloadStatus.textContent = `Prepared ${count} records for download.`;
+      } catch (error) {
+        downloadStatus.textContent = `Could not download the dataset. ${error.message}`;
+      } finally {
+        download.disabled = false;
+      }
+    }
+
+    game.addEventListener("change", loadSample);
+    download.addEventListener("click", downloadDataset);
+    retry.addEventListener("click", () => {
+      if (splits.length) loadSample();
+      else loadSplits();
+    });
+    loadSplits();
+  </script>
+</body>
+</html>

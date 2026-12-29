@@ -14,7 +14,15 @@ The page calls the Hugging Face Dataset Viewer API with JavaScript `fetch()` and
 
 ## Milestone 2 — Private video playback (planned)
 
-Private video playback will require authorized access through a supported per-viewer sign-in flow or a backend. A public page can’t keep a shared Hugging Face token secret.
+The private dataset inspector accepts a dataset ID at runtime and lists available repository metadata and files after sign-in. File links open on Hugging Face. [private.html](private.html)
+
+1. Serve the page over HTTPS or on localhost and copy the redirect URL shown on the page.
+2. Register a public Hugging Face OAuth app with that exact redirect URL. The app uses Authorization Code with PKCE and requests the `read-repos` scope. [OAuth settings](https://huggingface.co/settings/applications/new) · [Hugging Face OAuth documentation](https://huggingface.co/docs/hub/oauth#public-oauth-apps-no-secret)
+3. Enter the dataset ID in `owner/dataset` format and the app's public client ID. Sign in with an account that has access to the dataset. The page keeps the OAuth transaction in session storage until the callback and uses the access token only in memory for signed-in requests.
+
+For the private dataset tested, both the Hub metadata endpoint and Dataset Viewer returned HTTP 401 anonymously. With authorized access, Hub metadata and the file list were available, while Dataset Viewer returned HTTP 501. The page checks for configurations declared in the dataset card when the Viewer is unavailable. Viewer support for private datasets depends on the repository owner's plan. [Dataset Viewer authentication and eligibility](https://huggingface.co/docs/dataset-viewer/quick_start#private-and-gated-datasets)
+
+In-page video playback still needs an authorized media delivery path. A public page can’t keep a shared Hugging Face token secret.
 
 A backend would handle three steps.
 

@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Private Dataset Inspector</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: system-ui, sans-serif;
+      background: #000;
+      color: #f3f1ea;
+      --muted: #adada4;
+      --line: #33352e;
+      --accent: #d7ed99;
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { width: min(840px, calc(100% - 36px)); margin: 0 auto; padding: 42px 0 64px; }
+    a { color: var(--accent); }
+    a:focus-visible, button:focus-visible, input:focus-visible, summary:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 4px;
+    }
+    header { padding-bottom: 24px; border-bottom: 1px solid var(--line); }
+    h1 {
+      margin: 0 0 8px;
+      font: 400 clamp(3rem, 9vw, 5.25rem)/1 Georgia, serif;
+      letter-spacing: -.055em;
+    }
+    h2 { margin: 0 0 12px; font-size: 1.15rem; }
+    p { color: var(--muted); line-height: 1.55; margin: 8px 0; }
+    section { margin-top: 26px; }
+    .panel { padding: clamp(16px, 4vw, 26px); border: 1px solid var(--line); border-radius: 10px; background: #11120f; }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+    label { display: block; margin-top: 12px; font-size: .875rem; }
+    input, button {
+      min-height: 44px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 8px 12px;
+      font: inherit;
+    }
+    input { width: 100%; margin-top: 6px; background: #000; color: inherit; }
+    button { background: #22241d; color: inherit; cursor: pointer; }
+    button.primary { background: var(--accent); color: #15180e; font-weight: 650; }
+    button:disabled { opacity: .55; cursor: default; }
+    .results { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
+    .results > section { margin-top: 0; }
+    code, li, a, dd { overflow-wrap: anywhere; }
+    dl { margin: 12px 0 0; }
+    dt { color: var(--muted); font-size: .875rem; }
+    dd { margin: 3px 0 12px; }
+    ul { padding-left: 20px; margin: 12px 0 0; }
+    li + li { margin-top: 8px; }
+    details { margin-top: 14px; }
+    summary { cursor: pointer; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Private Dataset Inspector</h1>
+      <p>Inspect access, configurations, and files for a Hugging Face dataset.</p>
+    </header>
+
+    <section class="panel" aria-labelledby="access-title">
+      <h2 id="access-title">Dataset access</h2>
+      <label for="dataset-id">Dataset ID</label>
+      <input id="dataset-id" placeholder="owner/dataset" required maxlength="192" autocomplete="off" spellcheck="false">
+      <p id="status" role="status">Enter a dataset ID to start.</p>
+      <form id="sign-in" hidden>
+        <p>Register a public OAuth app on Hugging Face with this redirect URL, then enter its client ID. The app requests read access to your personal repositories using the <code>read-repos</code> scope.</p>
+        <p><code id="redirect"></code></p>
+        <p><a href="https://huggingface.co/settings/applications/new">Register a Hugging Face OAuth app</a></p>
+        <label for="client-id">Public OAuth client ID</label>
+        <input id="client-id" required maxlength="512" autocomplete="off" spellcheck="false">
+        <div class="controls">
+          <button class="primary" id="sign-in-button" type="submit">Sign in with Hugging Face</button>
+        </div>
+      </form>
+      <div class="controls">
+        <button id="probe" type="button">Check anonymous access</button>
+        <button id="clear" type="button" hidden>Clear local session</button>
+      </div>
+      <noscript><p>Enable JavaScript to check dataset access.</p></noscript>
+    </section>
+
+    <section class="results" aria-label="Hugging Face results">
+      <section class="panel" aria-labelledby="metadata-title">
+        <h2 id="metadata-title">Hub repository</h2>
+        <p id="hub-status"></p>
+        <dl id="metadata" hidden></dl>
+      </section>
+      <section class="panel" aria-labelledby="configs-title">
+        <h2 id="configs-title">Configurations</h2>
+        <p id="viewer-status"></p>
+        <ul id="configs" hidden></ul>
+      </section>
+    </section>
+
+    <section class="panel" id="files-panel" aria-labelledby="files-title" hidden>
+      <h2 id="files-title">Repository files</h2>
+      <p id="files-count"></p>
+      <details>
+        <summary>Browse file names</summary>
+        <p>File links open on Hugging Face, where your account needs access.</p>
+        <ul id="files"></ul>
+      </details>
+    </section>
+  </main>
+
+  <script>
+    const hub = "https://huggingface.co";
+    const viewer = "https://datasets-server.huggingface.co";
+    const transactionKey = "hf-dataset-inspector-oauth";
+    const redirectUrl = location.origin + location.pathname;
+    const canSignIn = isSecureContext && ["http:", "https:"].includes(location.protocol);
+    const $ = (id) => document.getElementById(id);
+    const datasetInput = $("dataset-id");
+
+    function isDatasetId(value) {
+      return typeof value === "string" && /^[a-z\d][a-z\d_.-]*\/[a-z\d][a-z\d_.-]*$/i.test(value);
+    }
+
+    function readDatasetId() {
+      const value = datasetInput.value.trim();
+      if (isDatasetId(value)) return value;
+      $("status").textContent = "Enter a Hugging Face dataset ID in owner/dataset format.";
+      datasetInput.focus();
+    }
+
+    function node(tag, text) {
+      const element = document.createElement(tag);
+      element.textContent = text;
+      return element;
+    }
+
+    async function requestJson(url, options = {}) {
+      const result = await fetch(url, {
+        ...options,
+        credentials: "omit",
+        cache: "no-store",
+        redirect: "error",
+        signal: AbortSignal.timeout(20000)
+      });
+      if (!result.ok) {
+        const error = new Error(`HTTP ${result.status}`);
+        error.status = result.status;
+        error.code = result.headers.get("X-Error-Code");
+        throw error;
+      }
+      return result.json();
+    }
+
+    function clearResults() {
+      for (const id of ["metadata", "configs", "files"]) $(id).replaceChildren();
+      for (const id of ["metadata", "configs", "files-panel"]) $(id).hidden = true;
+      $("hub-status").textContent = "";
+      $("viewer-status").textContent = "";
+      $("files-count").textContent = "";
+    }
+
+    function showRepository(info, dataset) {
+      $("hub-status").textContent = "HTTP 200 · Repository metadata available.";
+      $("metadata").append(node("dt", "Dataset"), node("dd", info.id),
+        node("dt", "Visibility"), node("dd", info.private ? "Private" : "Public"));
+      $("metadata").hidden = false;
+
+      if (!Array.isArray(info.siblings)) return;
+      const paths = info.siblings.map(({ rfilename }) => rfilename).filter(Boolean);
+      const videoCount = paths.filter((path) => /\.(mp4|webm|mov|mkv)$/i.test(path)).length;
+      $("files-count").textContent = `Total files (${paths.length}) · Videos (${videoCount})`;
+      for (const path of paths) {
+        const item = document.createElement("li");
+        const link = node("a", path);
+        link.href = `${hub}/datasets/${dataset}/blob/main/${path.split("/").map(encodeURIComponent).join("/")}`;
+        item.append(link);
+        $("files").append(item);
+      }
+      $("files-panel").hidden = false;
+    }
+
+    function showConfigurations(result, info) {
+      if (result.status === "fulfilled") {
+        const splits = result.value.splits ?? [];
+        $("viewer-status").textContent = splits.length
+          ? "HTTP 200 · Configurations and splits from Dataset Viewer."
+          : "HTTP 200 · Dataset Viewer returned no configurations or splits.";
+        $("configs").append(...splits.map(({ config, split }) => node("li", `${config} / ${split}`)));
+        $("configs").hidden = !splits.length;
+        return;
+      }
+
+      const error = result.reason;
+      const cardConfigs = (info?.cardData?.configs ?? []).map(({ config_name }) => config_name).filter(Boolean);
+      if (error.status === 501 && error.code === "NotSupportedPrivateRepositoryError") {
+        $("viewer-status").textContent = "HTTP 501 · Dataset Viewer is unavailable for this private repository.";
+      } else {
+        $("viewer-status").textContent = requestFailure(error);
+      }
+      if (cardConfigs.length) {
+        $("configs").append(...cardConfigs.map((name) => node("li", `${name} (dataset card)`)));
+        $("configs").hidden = false;
+      } else if (info) {
+        $("viewer-status").textContent += " The dataset card declares no configurations.";
+      }
+    }
+
+    function requestFailure(error) {
+      if (error.status === 401 || error.status === 403) return `HTTP ${error.status} · Access denied.`;
+      if (error.status) return `HTTP ${error.status} · Request failed.`;
+      return "Request failed. Check the connection or try again.";
+    }
+
+    async function checkDataset(dataset, accessToken) {
+      clearResults();
+      datasetInput.disabled = true;
+      $("probe").disabled = true;
+      $("sign-in").hidden = true;
+      $("clear").hidden = true;
+      $("status").textContent = accessToken ? "Checking signed-in access…" : "Checking anonymous access…";
+
+      const options = accessToken ? { headers: { Authorization: `Bearer ${accessToken}` } } : {};
+      const [repo, splits] = await Promise.allSettled([
+        requestJson(`${hub}/api/datasets/${dataset}`, options),
+        requestJson(`${viewer}/splits?${new URLSearchParams({ dataset })}`, options)
+      ]);
+      if (repo.status === "fulfilled") showRepository(repo.value, dataset);
+      else $("hub-status").textContent = requestFailure(repo.reason);
+      showConfigurations(splits, repo.value);
+
+      $("status").textContent = accessToken
+        ? "Signed-in requests complete. Access depends on your Hugging Face permissions."
+        : "Anonymous requests complete.";
+      if (!canSignIn) $("status").textContent += " Serve this page over HTTPS or localhost to enable sign-in.";
+      $("sign-in").hidden = !canSignIn || Boolean(accessToken);
+      $("clear").hidden = !accessToken;
+      $("probe").hidden = Boolean(accessToken);
+      $("probe").disabled = false;
+      datasetInput.disabled = Boolean(accessToken);
+    }
+
+    function showAccessOptions(message) {
+      clearResults();
+      $("status").textContent = message;
+      if (!canSignIn) $("status").textContent += " Serve this page over HTTPS or localhost to enable sign-in.";
+      datasetInput.disabled = false;
+      $("probe").disabled = false;
+      $("probe").hidden = false;
+      $("sign-in").hidden = !canSignIn;
+      $("clear").hidden = true;
+    }
+
+    function base64Url(bytes) {
+      return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+    }
+
+    function randomString() {
+      return base64Url(crypto.getRandomValues(new Uint8Array(32)));
+    }
+
+    $("sign-in").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const dataset = readDatasetId();
+      if (!dataset) return;
+      const clientId = $("client-id").value.trim();
+      if (!clientId) return;
+      const button = $("sign-in-button");
+      button.disabled = true;
+      try {
+        const state = randomString();
+        const verifier = randomString();
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+        sessionStorage.setItem(transactionKey, JSON.stringify({ dataset, clientId, verifier, state, time: Date.now() }));
+        const params = new URLSearchParams({
+          client_id: clientId,
+          redirect_uri: redirectUrl,
+          response_type: "code",
+          scope: "openid read-repos",
+          state,
+          code_challenge: base64Url(new Uint8Array(digest)),
+          code_challenge_method: "S256"
+        });
+        location.assign(`${hub}/oauth/authorize?${params}`);
+      } catch {
+        $("status").textContent = "Could not start sign-in. Try again in a browser that allows session storage.";
+        button.disabled = false;
+      }
+    });
+
+    async function completeSignIn() {
+      const params = new URLSearchParams(location.search);
+      if (!params.has("code") && !params.has("error")) {
+        showAccessOptions("Enter a dataset ID to start.");
+        return;
+      }
+      history.replaceState(null, "", location.pathname);
+      try {
+        const saved = sessionStorage.getItem(transactionKey);
+        sessionStorage.removeItem(transactionKey);
+        const transaction = JSON.parse(saved);
+        if (!transaction || !isDatasetId(transaction.dataset) || transaction.state !== params.get("state")
+            || Date.now() - transaction.time > 15 * 60 * 1000 || !params.get("code")) {
+          showAccessOptions("Sign-in was cancelled, expired, or could not be verified. Start again to retry.");
+          return;
+        }
+
+        datasetInput.value = transaction.dataset;
+        $("status").textContent = "Finishing Hugging Face sign-in…";
+        const result = await requestJson(`${hub}/oauth/token`, {
+          method: "POST",
+          body: new URLSearchParams({
+            client_id: transaction.clientId,
+            redirect_uri: redirectUrl,
+            grant_type: "authorization_code",
+            code: params.get("code"),
+            code_verifier: transaction.verifier
+          })
+        });
+        if (!result.access_token) throw new Error("Missing access token");
+        await checkDataset(transaction.dataset, result.access_token);
+      } catch {
+        showAccessOptions("Hugging Face sign-in did not finish. Check that the client is public and the redirect URL matches.");
+      }
+    }
+
+    $("redirect").textContent = redirectUrl;
+    datasetInput.addEventListener("input", () => showAccessOptions("Choose how to check dataset access."));
+    $("probe").addEventListener("click", () => {
+      const dataset = readDatasetId();
+      if (dataset) checkDataset(dataset);
+    });
+    $("clear").addEventListener("click", () => {
+      datasetInput.value = "";
+      $("client-id").value = "";
+      showAccessOptions("Local session cleared.");
+      datasetInput.focus();
+    });
+    datasetInput.disabled = true;
+    $("probe").disabled = true;
+    completeSignIn();
+  </script>
+</body>
+</html>
